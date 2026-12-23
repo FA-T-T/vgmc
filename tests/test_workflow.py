@@ -1,4 +1,4 @@
-"""Repository-input integrity and computation-free analysis stages."""
+"""Sampling checkpoint resume and experiment workflow stages."""
 
 from pathlib import Path
 

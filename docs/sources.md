@@ -14,7 +14,7 @@ The molecular inputs use the Bravyi–Kitaev transform of the supplied fermionic
 | H2O | [ham_lib/h2o_fer.bin](https://github.com/ThomsonYen/VQE_Hamiltonian/blob/7e7a7cd672890ea24fa8c9a9387b0514426994cb/ham_lib/h2o_fer.bin) | 14 | 1085 |
 | NH3 | [ham_lib/nh3_fer.bin](https://github.com/ThomsonYen/VQE_Hamiltonian/blob/7e7a7cd672890ea24fa8c9a9387b0514426994cb/ham_lib/nh3_fer.bin) | 16 | 3608 |
 
-The Pauli strings, real coefficients and states are stored in `data/inputs/<molecule>/state.npz`. Pauli character zero corresponds to the most significant state-vector bit. Coefficients use Hartree. The identity coefficient is stored separately in `data/hamiltonians.json` and adds to the nonidentity energy estimate. The same file records the source hashes, packaged input hashes and electron counts.
+The Pauli strings, real coefficients and states are stored in `data/inputs/<molecule>/state.npz`. Pauli character zero corresponds to the most significant state-vector bit. Coefficients use Hartree. The identity coefficient is stored separately in `data/hamiltonians.json` and adds to the nonidentity energy estimate. The same file records the source paths, qubit counts and electron counts.
 
 ## Measurement methods
 

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 from copy import deepcopy
+from dataclasses import replace
 import logging
 from time import perf_counter
 from typing import Any
@@ -13,10 +13,12 @@ import numpy as np
 from numpy.typing import ArrayLike
 from threadpoolctl import threadpool_limits
 
+from ._backend import get_backend
 from ._boundary import polish
 from ._core import CPUEvaluator, Evaluator, Prepared, Problem, optimize
 from ._linear import SparseEvaluator
 from ._records import AuditResult, SolverResult
+from ._rust_core import RustEvaluator, RustPrepared
 from ._validation import index_group, real_array
 from .config import SolverConfig
 from .covariance import CovarianceProvider, as_covariance
@@ -121,7 +123,6 @@ def solve(
     updates = evaluations = 0
 
     def pack(audit: AuditResult, status: str = "running") -> SolverResult:
-        """Serialize one audited allocation at the public result boundary."""
         return SolverResult(
             groups=library,
             x=audit["x"],
@@ -145,7 +146,6 @@ def solve(
     callback_error: ArithmeticError | None = None
 
     def publish(record: SolverResult) -> None:
-        """Isolate observer state and propagate callback storage failures."""
         nonlocal callback_error
         if checkpoint:
             try:
@@ -169,14 +169,25 @@ def solve(
             bound_kind="exact_zero_target",
         )
         return pack(empty, "converged")
+    engine = get_backend()
     with threadpool_limits(limits=cfg.threads, user_api="blas"):
-        prepared = Prepared(Problem(library, c, provider, a, cfg))
-        density = len(prepared.keys) / len(c) ** 2
-        evaluator: Evaluator = (
-            CPUEvaluator(prepared)
-            if len(c) < 256 or density > 0.25
-            else SparseEvaluator(prepared)
-        )
+        problem = Problem(library, c, provider, a, cfg)
+        prepared: Prepared | RustPrepared
+        evaluator: Evaluator
+        if engine == "rust":
+            prepared = RustPrepared(problem)
+            evaluator = RustEvaluator(prepared)
+        else:
+            prepared = Prepared(problem)
+            density = len(prepared.keys) / len(c) ** 2
+            evaluator = (
+                CPUEvaluator(prepared)
+                if len(c) < 256 or density > 0.25
+                else SparseEvaluator(prepared)
+            )
+            prepared.backend = (
+                "sparse" if isinstance(evaluator, SparseEvaluator) else "dense"
+            )
         audit = prepared.audit(a)
         method = "lbfgs"
         stalled = 0
@@ -185,7 +196,6 @@ def solve(
         def emit(
             value: AuditResult, local_updates: int, local_calls: int
         ) -> None:
-            """Emit correctly counted progress within an optimizer stage."""
             if checkpoint:
                 record = pack(value)
                 record["iterations"] = updates + local_updates
@@ -274,16 +284,12 @@ def solve(
     result["preparation"] = dict(
         terms=len(c),
         groups=len(library),
-        occupied_entries=len(prepared.keys),
-        assembly_nnz=prepared.assembly.nnz,
-        assembly_rows=prepared.assembly.shape[0],
+        occupied_entries=prepared.occupied_entries,
+        assembly_nnz=prepared.assembly_nnz,
+        assembly_rows=prepared.assembly_rows,
         seconds=prepared.preparation_seconds,
-        backend=(
-            "dense"
-            if isinstance(evaluator, CPUEvaluator)
-            and not isinstance(evaluator, SparseEvaluator)
-            else "sparse"
-        ),
+        backend=prepared.backend,
+        engine=engine,
     )
     LOGGER.info(
         "Allocation solve: %s, groups=%d, gap=%.3g",

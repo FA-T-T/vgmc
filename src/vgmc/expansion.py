@@ -2,29 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from collections.abc import Callable, Mapping
-from typing import Any
 import logging
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike
 from threadpoolctl import threadpool_limits
 
-from .candidates import grow, seed_order
-from .certificates import group_score, mp_score, pool_decision
-from .covariance import CovarianceProvider, as_covariance, variance
-from .config import ExpansionConfig
-from ._validation import FloatArray, index_group, integer, real_array
 from ._records import SolverResult
-from .artifacts import (
-    CheckpointStore,
-    checkpoint_lock,
-    computation_identity,
-    identity,
-)
+from ._validation import FloatArray, index_group, integer, real_array
+from .artifacts import CheckpointStore, checkpoint_lock
+from ._backend import covariance_source, rust_enabled
+from .candidates import grow, grow_batch, seed_order
+from .certificates import group_score, mp_score, pool_decision
+from .config import ExpansionConfig
+from .covariance import CovarianceProvider, as_covariance, variance
 from .grouping import basis_for, compatibility_matrix, validate_words
 from .solver import solve
 
@@ -164,8 +160,9 @@ def expand(
         batch_size: Explicit positive admission-batch size.
         max_added: Nonnegative admitted-group limit; None uses pool stopping.
         targets: Increasing added-group counts included as batch boundaries.
-        workers: Positive candidate-worker count, recorded in run identity.
-        checkpoint: Optional path for atomic verified endpoint checkpoints.
+        workers: Positive candidate-worker count, recorded in checkpoint
+            metadata.
+        checkpoint: Optional path for atomic endpoint checkpoints.
         resume: Legacy shorthand for mode=resume when mode is absent.
         certify_admission: Check candidate score allowances before admission.
         mode: Fresh, reuse, resume or auto checkpoint lifecycle.
@@ -179,7 +176,7 @@ def expand(
         and zero_target. Unresolved admission retains an explicit status.
 
     Raises:
-        ValueError: Inputs or checkpoint scientific identity differ.
+        ValueError: Inputs or checkpoint metadata differ.
         FileExistsError: Fresh execution targets an existing checkpoint.
         ArithmeticError: Fixed-library optimization remains unresolved.
 
@@ -238,36 +235,40 @@ def expand(
             )
         }
     )
-    binding = identity(
-        dict(
-            algorithm=computation_identity(),
-            words=words,
-            coefficients=c,
-            covariance=covariance.fingerprint(),
-            groups=groups,
-            settings=cfg.to_dict(),
-            arm=arm,
-            batch_size=batch_size,
-            max_added=max_added,
-            targets=targets,
-            workers=workers,
-            certify_admission=certify_admission,
-            initial_a=initial_a,
-            initial_solution=scientific_initial,
-        )
+    binding = dict(
+        words=words,
+        coefficients=c,
+        covariance=covariance.fingerprint(),
+        groups=groups,
+        settings=cfg.to_dict(),
+        arm=arm,
+        batch_size=batch_size,
+        max_added=max_added,
+        targets=targets,
+        workers=workers,
+        certify_admission=certify_admission,
+        initial_a=initial_a,
+        initial_solution=scientific_initial,
     )
     store = CheckpointStore(checkpoint, binding) if checkpoint else None
 
     def optimize(
         library: list[list[int]], allocation: ArrayLike | None, gap: float
     ) -> SolverResult:
-        inner_binding = identity(dict(parent=binding, groups=library, gap=gap))
+        gap_tag = f"{gap:.12g}".replace(".", "_").replace("-", "m")
+        inner_name = f"groups_{len(library)}_gap_{gap_tag}.json"
+        inner_binding = dict(
+            groups=library,
+            gap=gap,
+            arm=arm,
+            settings=cfg.to_dict(),
+            covariance=covariance.fingerprint(),
+        )
         inner = (
             None
             if checkpoint is None
             else CheckpointStore(
-                checkpoint.with_name(checkpoint.stem + ".inner")
-                / (inner_binding + ".json"),
+                checkpoint.with_name(checkpoint.stem + ".inner") / inner_name,
                 inner_binding,
             )
         )
@@ -336,7 +337,6 @@ def expand(
             groups, initial_a, cfg.terminal_gap
         )
         state = dict(
-            binding=binding,
             groups=groups,
             solution=solution,
             mu0=solution["mu"],
@@ -359,7 +359,10 @@ def expand(
 
             progress(copy.deepcopy(state))
 
-    compatibility = compatibility_matrix(words)
+    # The Rust backend tests compatibility on packed Pauli masks, so the
+    # O(n_terms**2) boolean matrix is built only for the Python reference.
+    native = rust_enabled() and covariance_source(covariance) is not None
+    compatibility = None if native else compatibility_matrix(words)
     with (
         threadpool_limits(limits=1, user_api="blas"),
         ThreadPoolExecutor(max_workers=workers) as executor,
@@ -439,21 +442,33 @@ def expand(
             threshold = max(solution["upper_bound"], float(c @ mu)) * (
                 1 + cfg.candidate_score_margin
             )
-            generator = partial(
-                grow,
-                words=words,
-                growth_mu=growth_mu,
-                scoring_mu=mu,
-                covariance=covariance,
-                compatibility=compatibility,
-                ridge=cfg.solver.ridge,
-                mode=mode,
-            )
             scanned = 0
             for offset in range(0, len(seeds), wave):
-                rows = list(
-                    executor.map(generator, seeds[offset : offset + wave])
-                )
+                chunk = seeds[offset : offset + wave]
+                if native:
+                    rows = grow_batch(
+                        chunk,
+                        words,
+                        growth_mu,
+                        mu,
+                        covariance,
+                        cfg.solver.ridge,
+                        mode,
+                        workers,
+                    )
+                else:
+                    assert compatibility is not None
+                    generator = partial(
+                        grow,
+                        words=words,
+                        growth_mu=growth_mu,
+                        scoring_mu=mu,
+                        covariance=covariance,
+                        compatibility=compatibility,
+                        ridge=cfg.solver.ridge,
+                        mode=mode,
+                    )
+                    rows = list(executor.map(generator, chunk))
                 scanned += len(rows)
                 for row in rows:
                     pool.setdefault(tuple(row["group"]), row)

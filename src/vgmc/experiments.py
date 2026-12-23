@@ -1,4 +1,4 @@
-"""Verified data collection and task execution for E1, E2 and E3."""
+"""Data collection and task execution for E1, E2 and E3."""
 
 from __future__ import annotations
 
@@ -10,24 +10,13 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 
-from .artifacts import (
-    CheckpointStore,
-    checkpoint_lock,
-    computation_identity,
-    identity,
-)
-from .baselines import partition_design, ogm, socp
-from .baselines.tequila import ics
 from ._records import SolverResult
+from .artifacts import CheckpointStore, checkpoint_lock, safe_path
+from .baselines import ogm, partition_design, socp
+from .baselines.tequila import ics
 from .config import E1Config, E3Config, ExpansionConfig, SamplingConfig
 from .covariance import variance
-from .data import (
-    ExperimentInput,
-    load_design,
-    load_input,
-    read_json,
-    verify_file,
-)
+from .data import ExperimentInput, load_design, load_input, read_json
 from .expansion import expand
 from .grouping import compatible, largest_first, sorted_insertion, visible
 from .runtime import RunMode, RunStore
@@ -39,34 +28,40 @@ METHODS = ["LF", "OGM", "SI", "ICS", "SOCP", "VGMC"]
 
 
 def collect_e1(root: Path) -> pd.DataFrame:
-    """Read the verified E1 table at the stored table precision.
+    """Read the saved E1 table at the stored table precision.
 
     Args:
-        root: Reproduction repository containing ``DATA_MANIFEST.json``.
+        root: Repository root containing ``data/E1/results.csv``.
 
     Returns:
         One row per molecule, covariance source and method. ``V_Ha2`` is the
         variance coefficient in squared Hartree, and ``precision`` records
         the stored table precision.
     """
-    return pd.read_csv(verify_file(root, "data/E1/results.csv"))
+    path = safe_path(root, "data/E1/results.csv")
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    return pd.read_csv(path)
 
 
 def collect_e2(root: Path) -> pd.DataFrame:
-    """Recalculate E2 RMSE and intervals from verified replicate errors.
+    """Recalculate E2 RMSE and intervals from saved replicate errors.
 
     Args:
-        root: Reproduction repository root.
+        root: Repository root containing ``data/E2/samples.json.gz``.
 
     Returns:
         One row per frozen design and shot budget, with RMSE in Hartree and
         two-element percentile bootstrap intervals in ``rmse_ci95``.
 
     Raises:
-        ValueError: Data checksums, replicate counts or budget axes differ.
+        ValueError: Replicate counts or budget axes differ.
     """
     cfg = SamplingConfig.from_mapping(read_json(root / "configs/E2.json"))
-    records = read_json(verify_file(root, "data/E2/samples.json.gz"))
+    path = safe_path(root, "data/E2/samples.json.gz")
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    records = read_json(path)
     streams: dict[tuple[str, str, str], np.random.Generator] = {}
     budget_axes: dict[tuple[str, str, str], list[int]] = {}
     rows = []
@@ -105,16 +100,19 @@ def collect_e2(root: Path) -> pd.DataFrame:
 
 
 def collect_e3(root: Path) -> pd.DataFrame:
-    """Read verified E3 growth trajectories and five-seed Random references.
+    """Read saved E3 growth trajectories and five-seed Random references.
 
     Args:
-        root: Reproduction repository root.
+        root: Repository root containing ``data/E3/plotted_data.csv``.
 
     Returns:
         DataFrame with molecule, method, seed, added count, physical variance,
         initial variance, gain percentage and active-group percentage.
     """
-    return pd.read_csv(verify_file(root, "data/E3/plotted_data.csv"))
+    path = safe_path(root, "data/E3/plotted_data.csv")
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    return pd.read_csv(path)
 
 
 def _compute_e1(
@@ -244,9 +242,7 @@ def _compute_e2(
     methods: list[str],
     config: SamplingConfig,
 ) -> pd.DataFrame:
-    """Resume missing E2 task streams from their committed group
-    checkpoints.
-    """
+    """Resume missing E2 task streams from their group checkpoints."""
     records = []
     for molecule in molecules:
         for mode in covariances:
@@ -329,30 +325,27 @@ def random_trajectory(
     solution = dict(initial)
     v0 = variance(groups, initial["x"], initial["a"], covariance)
     rows: list[dict[str, Any]] = []
-    binding = identity(
-        dict(
-            code=computation_identity(),
-            covariance=covariance.fingerprint(),
-            words=words,
-            c=c,
-            initial={
-                k: initial[k]
-                for k in (
-                    "groups",
-                    "x",
-                    "a",
-                    "mu",
-                    "upper_bound",
-                    "lower_bound",
-                    "gap",
-                    "status",
-                )
-            },
-            targets=targets,
-            seed=seed,
-            config=cfg.to_dict(),
-            attempts=maximum_attempts,
-        )
+    binding = dict(
+        covariance=covariance.fingerprint(),
+        words=words,
+        c=c,
+        initial={
+            k: initial[k]
+            for k in (
+                "groups",
+                "x",
+                "a",
+                "mu",
+                "upper_bound",
+                "lower_bound",
+                "gap",
+                "status",
+            )
+        },
+        targets=targets,
+        seed=seed,
+        config=cfg.to_dict(),
+        attempts=maximum_attempts,
     )
     store = CheckpointStore(checkpoint, binding) if checkpoint else None
     if resume:
@@ -465,7 +458,7 @@ def _compute_e3(
             data["design_covariance"],
         )
         initial_path = store.path / "initial" / f"{molecule}.json"
-        binding = identity(dict(parent=store.binding, molecule=molecule))
+        binding = dict(scientific=store.scientific, molecule=molecule)
         initial_store = CheckpointStore(initial_path, binding)
         if initial_store.exists():
             initial = initial_store.load().payload
@@ -560,17 +553,16 @@ def run_e1(
     mode: RunMode = "fresh",
     config: E1Config | None = None,
 ) -> pd.DataFrame:
-    """Run E1 through the shared lifecycle and return variance-coefficient
-    rows.
+    """Run E1 through the shared lifecycle and return variance rows.
 
     Args:
-        root: Verified reproduction repository root.
+        root: Reproduction repository root.
         output: Explicit run directory. Fresh mode requires a new directory.
         molecules: Selected registered datasets.
         covariances: Selected ``exact`` and/or ``cisd`` design sources.
         methods: Selected LF, OGM, SI, ICS, SOCP and/or VGMC methods.
         workers: Explicit candidate worker count.
-        mode: Fresh, verified reuse, compatible resume or automatic selection.
+        mode: Fresh, reuse, compatible resume or automatic selection.
         config: Optional validated E1 overrides.
 
     Returns:
@@ -605,13 +597,13 @@ def run_e2(
     """Run E2 sampling through the shared lifecycle and return RMSE rows.
 
     Args:
-        root: Verified reproduction repository root.
+        root: Reproduction repository root.
         output: Explicit run directory.
         molecules: Selected molecular datasets.
         covariances: Frozen design covariance sources.
         methods: ICS, SOCP and/or VGMC.
         settings: Validated sampling settings or canonical JSON overrides.
-        mode: Fresh, verified reuse, compatible resume or automatic selection.
+        mode: Fresh, reuse, compatible resume or automatic selection.
 
     Returns:
         RMSE/bias rows. Replicate errors are retained in task commits.
@@ -649,14 +641,14 @@ def run_e3(
     """Run E3 through the shared lifecycle and return growth-trajectory rows.
 
     Args:
-        root: Verified reproduction repository root.
+        root: Reproduction repository root.
         output: Explicit run directory.
         molecules: Selected molecular datasets.
         arms: Selected A/B/C/D growth arms.
-        workers: Candidate worker count, recorded in scientific identity.
+        workers: Candidate worker count, recorded in run configuration.
         random_reference: Include the configured fixed-count Random seeds.
         config: Validated E3 settings or canonical JSON overrides.
-        mode: Fresh, verified reuse, compatible resume or automatic selection.
+        mode: Fresh, reuse, compatible resume or automatic selection.
 
     Returns:
         Physical-variance, group-count and activity trajectory rows.

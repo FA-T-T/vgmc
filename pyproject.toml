@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools==84.2.1", "wheel==0.45.1"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin==1.16.0"]
+build-backend = "maturin"
 
 [project]
 name = "vgmc"
@@ -18,12 +18,19 @@ dependencies = [
 [project.optional-dependencies]
 experiments = ["pandas==3.0.6", "matplotlib==3.10.1", "cvxpy==1.6.5", "clarabel==0.11.1"]
 pennylane = ["PennyLane==0.45.1"]
-dev = ["pytest==9.2.0", "mypy==1.19.1", "black==25.1.0", "ruff==0.11.13", "build==1.2.2.post1"]
+dev = ["pytest==9.2.0", "mypy==1.19.1", "black==25.1.0", "ruff==0.11.13", "build==1.2.2.post1", "maturin==1.16.0"]
 notebooks = ["jupyterlab==4.4.3", "nbformat==5.10.4", "nbclient==0.10.2", "ipykernel==6.29.5"]
 tequila = ["tequila-basic @ git+https://github.com/tequilahub/tequila.git@93c361b6821ae6790fd0fc3d0b7a0ebfaa312be4"]
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.maturin]
+# The pure-Python package lives in src/vgmc; the Rust backend in rust/ is
+# compiled into the vgmc._rust extension module.
+manifest-path = "rust/Cargo.toml"
+python-source = "src"
+module-name = "vgmc._rust"
+features = ["extension-module"]
+include = [{ path = "src/vgmc/py.typed", format = ["sdist", "wheel"] }]
+exclude = ["**/__pycache__/**", "**/*.pyc", "**/*.so"]
 
 [tool.black]
 line-length = 79
@@ -45,6 +52,3 @@ warn_unused_ignores = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"
-
-[tool.setuptools.package-data]
-vgmc = ["py.typed"]

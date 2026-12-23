@@ -6,13 +6,10 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike
+
 from .._validation import integer, positive, real_array
-from ..grouping import validate_words
-
 from ..covariance import Covariance
-
-REPOSITORY = "https://github.com/tequilahub/tequila"
-COMMIT = "93c361b6821ae6790fd0fc3d0b7a0ebfaa312be4"
+from ..grouping import validate_words
 
 
 def binary_terms(words: list[str], coefficients: ArrayLike) -> list[Any]:
@@ -97,8 +94,6 @@ def ics(
     Raises:
         ImportError: The pinned external Tequila package is absent.
         ValueError: Input dimensions, iteration count or ridge are invalid.
-
-    The repository and commit used for this interface are module constants.
     """
     from tequila.grouping.overlapping_methods import get_opt_sample_size
 

@@ -7,22 +7,14 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from numpy.typing import ArrayLike
 
 from ._validation import FloatArray, IntArray, index_group, integer, real_array
-from .artifacts import (
-    CheckpointStore,
-    checkpoint_lock,
-    computation_identity,
-    identity,
-)
+from .artifacts import CheckpointStore, checkpoint_lock
 from .config import SamplingConfig
-from .grouping import validate_words
-
-import numpy as np
-
 from .covariance import quadratic
-from .grouping import basis_for
+from .grouping import basis_for, validate_words
 
 
 def stream_id(molecule: str, covariance: str, method: str) -> int:
@@ -103,7 +95,9 @@ def score_outcomes(
         raise ValueError("Outcome coefficients must match the group")
     n = len(words[0])
     indices = np.arange(2**n, dtype=int)
-    parity = np.array([(-1) ** i.bit_count() for i in range(2**n)])
+    parity = 1 - 2 * (
+        np.bitwise_count(np.arange(2**n, dtype=np.uint64)).astype(np.int64) & 1
+    )
     scores = np.zeros(2**n)
     for i, coefficient in zip(group, xs, strict=True):
         mask = sum(
@@ -222,7 +216,7 @@ def sample(
     """Sample joint energy outcomes for a frozen molecular design.
 
     Args:
-        data: Verified molecular arrays, including reference state, means,
+        data: Molecular arrays, including reference state, means,
             coefficients and covariance provider in the same term order.
         design: Groups, local energy coefficients x and shot fractions a.
         settings: Validated sampling configuration or canonical JSON mapping.
@@ -280,22 +274,16 @@ def sample(
     variances = np.zeros(len(budgets))
     expected = 0.0
     words = data["words"]
-    binding = identity(
-        dict(
-            algorithm=computation_identity(),
-            words=words,
-            coefficients=data["coefficients"],
-            means=data["exact_means"],
-            state_sha256=hashlib.sha256(
-                np.asarray(data["state"]).tobytes()
-            ).hexdigest(),
-            covariance=data["reference_covariance"].fingerprint(),
-            design=dict(groups=groups, x=xs, a=allocation),
-            settings=settings,
-            molecule=molecule,
-            covariance_source=covariance,
-            method=method,
-        )
+    binding = dict(
+        words=words,
+        coefficients=data["coefficients"],
+        means=data["exact_means"],
+        covariance=data["reference_covariance"].fingerprint(),
+        design=dict(groups=groups, x=xs, a=allocation),
+        settings=settings,
+        molecule=molecule,
+        covariance_source=covariance,
+        method=method,
     )
     store = CheckpointStore(checkpoint, binding) if checkpoint else None
     cursor = 0

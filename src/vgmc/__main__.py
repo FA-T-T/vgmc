@@ -22,7 +22,6 @@ def main() -> None:
             "plan",
             "run",
             "status",
-            "verify",
             "analyze",
             "render",
             "reproduce",
@@ -55,7 +54,7 @@ def main() -> None:
         mode=args.mode,
         allow_compute=args.allow_compute,
     )
-    if args.stage in ("status", "verify"):
+    if args.stage == "status":
         path = args.run or args.output
         frozen = read_json(path / "identity.json")
         if frozen["scientific"]["experiment"] != args.experiment:
@@ -64,8 +63,6 @@ def main() -> None:
             path, frozen["scientific"], frozen["tasks"], mode="auto"
         )
         decision = store.plan()
-        if args.stage == "verify":
-            store.verify()
         committed = sum(
             store.read_task(task) is not None for task in store.tasks
         )
@@ -85,7 +82,6 @@ def main() -> None:
             json.dumps(
                 dict(
                     decision=asdict(store.plan()),
-                    binding=store.binding,
                     tasks=store.tasks,
                     effective=store.scientific,
                 ),

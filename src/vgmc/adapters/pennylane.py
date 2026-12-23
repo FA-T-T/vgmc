@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Sequence
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -171,7 +171,6 @@ def make_tapes(
             measured_groups.append(index)
 
     def postprocess(results: Sequence[Any]) -> float:
-        """Restore explicit shot/wire axes and apply the frozen estimator."""
         if len(results) != len(measured_groups):
             raise ValueError("Results must match the emitted tape count")
         samples: list[Any] = [None] * len(plan.design.groups)

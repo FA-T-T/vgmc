@@ -73,7 +73,8 @@ def test_run_resume_reuse_and_idempotent_commit(tmp_path: Path) -> None:
         run.complete()
     before = {str(p): p.read_bytes() for p in path.rglob("*") if p.is_file()}
     with RunStore(path, scientific, ["A", "B"], mode="reuse") as run:
-        run.verify()
+        assert run.read_task("A") == {"value": 1}
+        assert run.read_task("B") == {"value": 3}
     after = {str(p): p.read_bytes() for p in path.rglob("*") if p.is_file()}
     assert before == after
     with pytest.raises(FileExistsError):
@@ -82,15 +83,18 @@ def test_run_resume_reuse_and_idempotent_commit(tmp_path: Path) -> None:
         RunStore(path, {"seed": 8}, ["A", "B"], mode="reuse").plan()
 
 
-def test_task_corruption_and_missing_data_fail_reuse(tmp_path: Path) -> None:
+def test_malformed_and_missing_task_fail_reuse(tmp_path: Path) -> None:
     path = tmp_path / "run"
     with RunStore(path, {}, ["A"], allow_compute=True) as run:
         run.commit_task("A", {"value": 1})
         run.complete()
-    task = next((path / "tasks").glob("*.json"))
+    task = path / "tasks" / "A.json"
     value = json.loads(task.read_text())
-    value["payload"]["value"] = 2
+    value["task"] = "B"
     task.write_text(json.dumps(value))
+    with pytest.raises(ValueError):
+        RunStore(path, {}, ["A"], mode="reuse").plan()
+    task.unlink()
     with pytest.raises(ValueError):
         RunStore(path, {}, ["A"], mode="reuse").plan()
 

@@ -1,10 +1,10 @@
-# Code design
+# Code Design
 
-## Mathematical
+## Fixed-Library Formulation
 
-`PauliHamiltonian` declares the real coefficients of Pauli operators `P_j`, an identity coefficient and the wire tensor order. A measurement group `G_alpha` selects terms through `S_alpha`. Its physical covariance is `Sigma_alpha`; its design block is `Sigma_alpha + ridge * I`. 
+`PauliHamiltonian` defines real coefficients $c$ over non-identity Pauli words $P_j$, an identity offset, and wire order. Each group $G_\alpha$ selects terms via indicator matrix $S_\alpha$, with physical covariance $\Sigma_\alpha$ and regularized design block $\Sigma_\alpha + \text{ridge}\cdot I$.
 
-The fixed-library precision matrix is
+For simplex weights $a_\alpha > 0$:
 
 ```text
 W_alpha = S_alpha.T @ inverse(Sigma_alpha + ridge * I) @ S_alpha
@@ -13,35 +13,24 @@ mu      = inverse(K(a)) @ c
 x_alpha = a_alpha * inverse(Sigma_alpha + ridge * I) @ S_alpha @ mu
 ```
 
-The model starts with nonnegative allocations that sum to one and requires exact coefficient recovery, `sum_alpha S_alpha.T @ x_alpha = c`. Numeric updates use a positive allocation floor, while the recovery step repairs the final numerical coefficient residual in a strongly sampled occurrence. From there, the model upper bound evaluates the recovered feasible coefficients, the dual lower bound uses the maximum group precision score with an explicit numerical safety margin, and the physical variance evaluates the recovered coefficients with a zero-ridge reference covariance. Finite-shot plans use integer counts directly.
+Optimization operates on positive simplex weights floored at `allocation_floor`. At audit time, any small numerical residual $c - \sum_\alpha S_\alpha^\top x_\alpha$ is added to the largest-weight occurrence of each term to maintain exact coefficient recovery. The model upper bound evaluates the regularized quadratic form on the recovered $x_\alpha$, the dual lower bound scales $(c^\top \mu)^2$ by the maximum group score with `dual_safety_margin`, and `physical_V` evaluates the recovered $x_\alpha$ against zero-ridge reference covariance. Integer shot plans (`ShotPlan`) reserve at least one shot for each nonzero block and allocate remaining shots by largest-remainder rounding.
 
-For candidate expansion, candidate growth scores an added term through a Schur complement, where the denominator is the best linear prediction residual variance. A batch of extensions shares the current-group factorization, and completion adds every Hamiltonian term visible in the resulting product basis. Finally, QWC generation is a deterministic greedy heuristic, and a finite-pool stopping result covers the current groups and the generated seed candidates.
+## Candidate Expansion
 
-## Modules and dependency
+Candidate construction (`expansion.py`, `candidates.py`) grows QWC groups from interleaved utility/index seeds by greedily maximizing Schur-complement score increments $\Delta = r^2 / d$, where $d$ is the best linear prediction residual variance using a shared Cholesky factorization of the current group. Completed product bases absorb all visible Hamiltonian terms. Finite-pool stopping (`certificates.py`) checks the remaining primal-dual gap relative to the initial library using eigenvalue and roundoff allowances (`group_score`, falling back to `mpmath` `mp_score` when needed).
 
-| Module | Responsibility |
-| --- | --- |
-| `measurement.py` | Hamiltonian identities, validated estimator blocks and integer shot plans. |
-| `covariance.py`, `state.py` | Dense, callback and state-based covariance providers. |
-| `api.py` | Framework-neutral measurement-design entry point. |
-| `solver.py` | Fixed-library validation, allocation stages, budgets and endpoint status. |
-| `_core.py`, `_linear.py`, `_boundary.py` | Occupied-entry precision assembly, refined dense/sparse solves and simplex updates. |
-| `grouping.py`, `candidates.py`, `certificates.py`, `expansion.py` | QWC support, Schur growth, score checks and finite-pool construction. |
-| `adapters/pennylane.py` | Optional Pauli conversion, product-basis tapes and energy reconstruction. |
-| `baselines/` | OGM/LF/SI reproduction support, external ICS and independent SOCP reference. |
-| `sampling.py` | Joint-outcome moments, finite-shot replicates, integer allocation and bootstrap summaries. |
-| `config.py`, `_validation.py`, `_records.py` | Immutable configuration, numeric boundary checks and result types. |
-| `data.py`, `artifacts.py`, `runtime.py` | Registered inputs, atomic committed artifacts and run lifecycle. |
-| `experiments.py`, `workflow.py`, `plots.py` | E1/E2/E3 task execution, saved analysis and rendering. |
+## Numerical Execution & Persistence
 
-The core imports NumPy, SciPy, mpmath and threadpoolctl. Experiment tables and plots use optional pandas and Matplotlib. SOCP uses optional CVXPY/Clarabel. The PennyLane and Tequila packages enter at their adapter boundaries. The numerical layer returns domain results; the workflow owns task paths and lifecycle. Notebooks import the installed package.
+- **Solver backends**: `Prepared` builds occupied-entry CSR precision patterns alongside local Cholesky factors. Problems with fewer than 256 terms or density above 0.25 use dense `CPUEvaluator`; larger sparse problems use `SparseEvaluator` with equilibrated SuperLU-preconditioned CG, `longdouble` iterative refinement, and backward-error fallback (`1e-12`). Unconstrained square-coordinate L-BFGS-B stages alternate with simplex boundary line search (`_boundary.py`) when near the boundary.
+- **Covariance & adapters**: `StateCovariance` computes real centered-Pauli Gram blocks with a byte-bounded LRU cache. `CallableCovariance` wraps external block callbacks. `adapters/pennylane.py` converts operators to `PauliHamiltonian`, emits `QuantumScript` tapes with explicit `X`/`Y` basis rotations (`H` and `S†` + `H`), and reconstructs energy via `ShotPlan.estimate`.
+- **Checkpoints & runs**: `CheckpointStore` writes two generations (`checkpoint.json` and `.previous.json`) via flushed temporary files and atomic `os.replace`, falling back to `.previous.json` on parse errors and rejecting mismatched structured input bindings. `RunStore` coordinates per-task JSON outputs (`tasks/{task}.json`) and `manifest.json` under an exclusive `fcntl.flock` lock. See [docs/workflow.md](docs/workflow.md) for lifecycle commands and [docs/sources.md](docs/sources.md) for data and baseline references.
 
-Here is a more logically connected English version that keeps the code-documentation tone:
+## Rust Backend
 
-## Numerical and Data
+`vgmc._rust` (crate in `rust/`, built by maturin) mirrors the reference numerics behind the same Python interfaces; `_backend.py` selects it (`auto`, `rust`, `python`) and `_rust_core.py` adapts it to the `Prepared`/`Evaluator` protocols, so `optimize` and `polish` drive either backend unchanged.
 
-The solver records actual accepted updates, objective calls, and stage messages, and its explicit endpoints distinguish requested numerical convergence from update, evaluation, and stagnation limits. Observer callbacks receive copied records, and callback failures propagate; thread counts, numerical precision, and code/dependency identities are included in the run binding. Covariance is supplied through two interchangeable interfaces: `StateCovariance` computes real centered-Pauli Gram blocks and retains vectors within a byte-limited cache, providing an integration route without a stored global covariance, while `CallableCovariance` supplies the same interface for externally measured or modeled blocks, with the callback declaring a stable input/implementation identity and consistent block semantics.
+- **Precision engine** (`engine.rs`): group blocks are stored as packed lower triangles together with their Cholesky factors. Lower-triangular contributions of `a_g W_g` are sorted once into a CSC pattern with a gather table, so assembling `K(a)` is a deterministic, optionally parallel gather costing `O(sum_g k_g^2 / 2)`. One AMD symbolic analysis (faer) is reused by every numeric factorization; when the predicted fill exceeds 35% of the dense triangle (or `n < 128`), a dense Cholesky is used instead. The solution is refined in double-double: residuals are accumulated with error-free transformations, the dual vector is kept as `hi + lo`, and refinement continues past `linear_refinements` until the componentwise backward error falls below `1e-15` (failing above `1e-12`). Group scores use forward substitution with the stored factors, so no inverse-factor features are stored. Audits repeat the reference recovery, repair, model upper bound, dual lower bound and `quadratic` roundoff checks with double-double local refinement.
+- **Growth** (`growth.rs`): the greedy Schur rule keeps, for every option `j`, the whitened cross covariance `w_j = L^{-1} Sigma_{G,j}`, its residual response and its Schur denominator. Admitting term `t` appends the bordered Cholesky row `(w_t, sqrt(d_t))` and updates each option with one dot product, giving `O(K^2 m)` work per seed instead of `O(K^4 + K^3 m)`. Ties resolve to the lowest index as in the reference. Seeds run on `workers` native threads with the GIL released.
+- **Pauli kernels** (`pauli.rs`): words are packed into X/Z bit masks (64 qubits per word, any width). QWC tests are three mask operations; first-fit grouping tests a term against each group's accumulated basis, which is equivalent to testing every member. Visibility, completion and conflict degrees avoid the dense compatibility matrix.
+- **Pure-state covariance** (`state.rs`): a QWC block rotates the state into the group's product basis once, applies a Walsh–Hadamard transform to the outcome distribution, and reads `Sigma_ij = F[s_i xor s_j] - F[s_i] F[s_j]`; transforms are cached in an LRU bounded by `cache_bytes`. Non-QWC pairs use a single-pass product expectation `Re<psi|P_i P_j|psi> - <P_i><P_j>`.
 
-In integration, a framework adapter converts its operator to `PauliHamiltonian`, supplies covariance in that term order, calls `design_measurements`, creates an integer `ShotPlan`, executes joint product-basis measurements, and passes ordered bitstrings to `ShotPlan.estimate`. The caller owns state preparation and device execution, and parameter changes that alter design covariance create a new design input; the identity contribution is retained throughout conversion and postprocessing. PennyLane tapes contain state-preparation operations followed by explicit X/Y basis rotations and joint samples, with wire labels and tensor order preserved, while the energy postprocessor uses the frozen coefficients and actual counts and the numerical kernel executes on the CPU.
-
-For data and recovery, raw molecular and saved-result files retain their original values and registered hashes; per-task commits are independently checksummed, completion commits a verified manifest, and checkpoint restoration uses a compatible valid generation and records fallback recovery. Details are in [docs/workflow.md](docs/workflow.md), and primary references plus pinned upstream identities are listed in [docs/sources.md](docs/sources.md).

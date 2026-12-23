@@ -1,10 +1,11 @@
-# Validated Python 3.13 macOS arm64 CPU environment; Python 3.12/Linux use CI.
+# Development and test dependency versions.
 -r requirements-pennylane.lock
 black==25.1.0
 build==1.2.2.post1
 click==8.5.0
 iniconfig==2.3.1
 librt==0.16.0
+maturin==1.16.0
 mypy==1.19.1
 mypy-extensions==1.1.0
 pathspec==1.1.1

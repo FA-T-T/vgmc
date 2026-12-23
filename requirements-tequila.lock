@@ -1,4 +1,4 @@
-# Validated Python 3.13 macOS arm64 CPU environment; Python 3.12/Linux use CI.
+# Tequila baseline dependency versions.
 -r requirements.lock
 autograd==1.8.0
 cirq-core==1.7.0

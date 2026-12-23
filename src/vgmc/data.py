@@ -1,4 +1,4 @@
-"""Verified reproduction inputs and frozen coefficient/allocation designs."""
+"""Molecular reproduction inputs and frozen coefficient/allocation designs."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from typing import Any, TypedDict
 import numpy as np
 
 from ._validation import FloatArray, index_group, real_array
-from .artifacts import file_hash, read_json, safe_path, write_json
+from .artifacts import read_json, safe_path, write_json
 from .covariance import Covariance
 from .grouping import validate_words
 from .measurement import MeasurementDesign, PauliHamiltonian
@@ -20,7 +20,6 @@ __all__ = [
     "load_design",
     "load_input",
     "read_json",
-    "verify_file",
     "write_json",
 ]
 
@@ -40,30 +39,11 @@ class ExperimentInput(TypedDict):
     initial_a: FloatArray
 
 
-def verify_file(root: Path, relative: str | Path) -> Path:
-    """Check a selected repository input against ``DATA_MANIFEST.json``.
-
-    Args:
-        root: Explicit reproduction repository root.
-        relative: Root-relative input path.
-
-    Returns:
-        Ordinary file path after SHA-256 verification.
-
-    Raises:
-        FileNotFoundError: The input or manifest is absent.
-        ValueError: Path scope, manifest membership or checksum differs.
-    """
+def _input_path(root: Path, relative: str | Path) -> Path:
+    """Resolve a root-relative ordinary input file path."""
     path = safe_path(root, relative)
-    manifest = read_json(safe_path(root, "DATA_MANIFEST.json"))
-    hashes = manifest.get("sha256", {})
-    expected = hashes.get(str(Path(relative)))
-    if expected is None:
-        raise ValueError("Input is outside the registered file manifest")
     if not path.is_file():
         raise FileNotFoundError(path)
-    if file_hash(path) != expected:
-        raise ValueError(f"Input checksum differs: {relative}")
     return path
 
 
@@ -79,11 +59,11 @@ def _molecule_name(molecule: str) -> str:
 def load_input(
     root: Path, molecule: str, covariance: str = "exact"
 ) -> ExperimentInput:
-    """Read verified molecular inputs and reconstruct symmetric covariance.
+    """Read molecular inputs and reconstruct symmetric covariance.
 
     Args:
-        root: Reproduction repository containing data and its manifest.
-        molecule: Registered molecular dataset, such as ``H2`` or ``LiH``.
+        root: Repository root containing ``data/inputs/<molecule>``.
+        molecule: Molecular dataset name, such as ``H2`` or ``LiH``.
         covariance: ``exact`` or ``cisd`` design covariance source. Reference
             variance always uses the supplied exact covariance.
 
@@ -93,15 +73,15 @@ def load_input(
         libraries. Input arrays and provider matrices are read-only.
 
     Raises:
-        ValueError: Identity, shape, numerical values or covariance differ.
-        FileNotFoundError: A registered file is missing.
+        ValueError: Shapes, numerical values or covariance fields differ.
+        FileNotFoundError: An input file is missing.
     """
     molecule = _molecule_name(molecule)
     if covariance not in ("exact", "cisd"):
         raise ValueError("Covariance must be exact or cisd")
     directory = Path("data/inputs") / molecule
     paths = {
-        name: verify_file(root, directory / name)
+        name: _input_path(root, directory / name)
         for name in (
             "state.npz",
             "covariance.npz",
@@ -145,7 +125,6 @@ def load_input(
         indices = np.triu_indices(n)
 
         def matrix(label: str) -> Covariance:
-            """Recover a symmetric matrix from its stored upper triangle."""
             values = archive[label + "_upper"]
             if values.shape != (n * (n + 1) // 2,):
                 raise ValueError("Covariance triangle axis differs")
@@ -219,7 +198,7 @@ def load_design(
         "VGMC",
     ):
         raise ValueError("Unknown frozen design selection")
-    path = verify_file(
+    path = _input_path(
         root,
         Path("data/designs") / f"{molecule}_{covariance}_{method}.json.gz",
     )

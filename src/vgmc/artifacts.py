@@ -1,21 +1,17 @@
-"""Content identities, atomic JSON commits and recoverable checkpoints."""
+"""Atomic JSON commits, file locks and recoverable checkpoints."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from collections.abc import Callable
 from contextlib import nullcontext
+from dataclasses import dataclass
 from functools import wraps
-import hashlib
 import gzip
-from importlib import metadata
 import json
 import os
 from pathlib import Path
-import platform
 import tempfile
-from typing import Any, ParamSpec, TypeVar
-from typing import TextIO
+from typing import Any, ParamSpec, TextIO, TypeVar
 
 import numpy as np
 
@@ -54,66 +50,6 @@ def canonical_json(value: object) -> bytes:
         allow_nan=False,
         default=_json_default,
     ).encode()
-
-
-def identity(value: object) -> str:
-    """Return the SHA-256 identity of canonical scientific metadata."""
-    return hashlib.sha256(canonical_json(value)).hexdigest()
-
-
-def file_hash(path: Path) -> str:
-    """Hash file contents in bounded chunks."""
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def computation_identity() -> JsonObject:
-    """Identify computation sources and the numerical execution environment.
-
-    Source hashing excludes plotting and experiment presentation. It includes
-    scientific entry points, persistence and covariance/estimator interfaces.
-    """
-    directory = Path(__file__).parent
-    excluded = {"plots.py"}
-    sources = {
-        str(path.relative_to(directory)): file_hash(path)
-        for path in sorted(directory.rglob("*.py"))
-        if path.name not in excluded
-    }
-    versions: dict[str, Any] = {}
-    for name in (
-        "numpy",
-        "scipy",
-        "mpmath",
-        "threadpoolctl",
-        "cvxpy",
-        "clarabel",
-        "pandas",
-        "tequila-basic",
-        "PennyLane",
-    ):
-        try:
-            distribution = metadata.distribution(name)
-        except metadata.PackageNotFoundError:
-            versions[name] = None
-            continue
-        versions[name] = {"version": distribution.version}
-        direct_url = distribution.read_text("direct_url.json")
-        if direct_url:
-            vcs = json.loads(direct_url).get("vcs_info", {})
-            if vcs:
-                versions[name]["vcs_commit"] = vcs.get("commit_id")
-    return dict(
-        sources=sources,
-        versions=versions,
-        python=platform.python_version(),
-        platform=platform.system(),
-        machine=platform.machine(),
-        longdouble_mantissa=np.finfo(np.longdouble).nmant,
-    )
 
 
 def safe_path(root: Path, relative: str | Path) -> Path:
@@ -185,7 +121,6 @@ def read_json(path: Path) -> Any:
     """Read strict JSON and reject numeric NaN or infinity."""
 
     def reject(value: str) -> None:
-        """Reject non-JSON numeric constants at the parsing boundary."""
         raise ValueError(f"Invalid JSON numeric constant: {value}")
 
     if path.suffix == ".gz":
@@ -245,11 +180,11 @@ class FileLock:
 
 
 class CheckpointStore:
-    """Retain two checksummed checkpoint generations for one scientific task.
+    """Retain two checkpoint generations bound to structured task metadata.
 
     Args:
         path: Primary checkpoint path. Its parent is the task directory.
-        binding: Scientific identity, including code and numerical inputs.
+        binding: JSON-serializable scientific inputs and configuration.
 
     Examples:
         >>> import tempfile
@@ -260,14 +195,14 @@ class CheckpointStore:
         1
     """
 
-    def __init__(self, path: Path, binding: str) -> None:
-        """Bind primary and previous checkpoint paths to a scientific task."""
+    def __init__(self, path: Path, binding: object) -> None:
+        """Bind primary and previous checkpoint paths to structured inputs."""
         self.path = path
         self.previous = path.with_name(path.stem + ".previous.json")
-        self.binding = binding
+        self.binding: Any = json.loads(canonical_json(binding))
 
     def _read(self, path: Path) -> JsonObject:
-        """Validate one checkpoint envelope and its payload digest."""
+        """Validate one checkpoint envelope and its input binding."""
         if path.is_symlink():
             raise ValueError("Checkpoint must be an ordinary file")
         envelope = read_json(path)
@@ -275,19 +210,15 @@ class CheckpointStore:
             "schema",
             "binding",
             "payload",
-            "sha256",
         }:
             raise ValueError("Checkpoint envelope schema differs")
         if envelope["schema"] != 1 or not isinstance(
             envelope["payload"], dict
         ):
             raise ValueError("Checkpoint payload schema differs")
-        signed = {k: envelope[k] for k in ("schema", "binding", "payload")}
-        if identity(signed) != envelope["sha256"]:
-            raise ValueError("Checkpoint content checksum differs")
         if envelope["binding"] != self.binding:
             raise IdentityMismatchError(
-                "Checkpoint scientific identity differs"
+                "Checkpoint scientific inputs differ"
             )
         return envelope["payload"]
 
@@ -323,11 +254,9 @@ class CheckpointStore:
         raise ValueError("Checkpoint recovery failed: " + "; ".join(errors))
 
     def save(self, payload: JsonObject) -> None:
-        """Publish a validated state and retain the last valid generation."""
-        signed = dict(schema=1, binding=self.binding, payload=payload)
-        contents = (
-            canonical_json(dict(signed, sha256=identity(signed))) + b"\n"
-        )
+        """Publish a state and retain the last valid generation."""
+        envelope = dict(schema=1, binding=self.binding, payload=payload)
+        contents = canonical_json(envelope) + b"\n"
         if self.path.exists():
             try:
                 self._read(self.path)
@@ -349,7 +278,6 @@ def checkpoint_lock(function: Callable[P, R]) -> Callable[P, R]:
 
     @wraps(function)
     def wrapped(*args: P.args, **kwargs: P.kwargs) -> R:
-        """Hold the local checkpoint lock for fresh or resumed computation."""
         path = kwargs.get("checkpoint")
         lock = (
             FileLock(path.with_suffix(".lock"))

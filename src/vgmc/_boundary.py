@@ -45,7 +45,6 @@ def polish(
         def slope(
             gamma: float, a: FloatArray = a, direction: FloatArray = direction
         ) -> tuple[float, float]:
-            """Evaluate the current simplex search direction."""
             if (
                 max_evaluations is not None
                 and evaluator.calls >= max_evaluations

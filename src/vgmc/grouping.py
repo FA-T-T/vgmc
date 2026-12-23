@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 from numpy.typing import ArrayLike
+
+from ._backend import pauli_table, rust_enabled
 from ._validation import BoolArray, index_group, real_array
+
+
+def _rust_table(words: list[str]) -> Any:
+    """Return the cached Rust Pauli table, or ``None`` for Python."""
+    if not words or not rust_enabled():
+        return None
+    try:
+        return pauli_table(words)
+    except ValueError:
+        return None
 
 
 def validate_words(words: list[str]) -> None:
@@ -72,6 +86,9 @@ def basis_for(
     ):
         raise ValueError("A Pauli list and one completion axis are required")
     group = index_group(group, len(words), empty=True)
+    table = _rust_table(words)
+    if table is not None:
+        return str(table.basis_for(group, unspecified_axis))
     basis = ["I"] * len(words[0])
     for i in group:
         if not compatible("".join(basis), words[i]):
@@ -98,7 +115,36 @@ def visible(words: list[str], basis: str) -> list[int]:
     """
     if not words or len(basis) != len(words[0]) or set(basis) - set("XYZ"):
         raise ValueError("Visibility requires a complete product basis")
+    table = _rust_table(words)
+    if table is not None:
+        return list(table.visible(basis))
     return [i for i, word in enumerate(words) if compatible(word, basis)]
+
+
+def completed_supports(
+    words: list[str], groups: list[list[int]]
+) -> list[list[int]]:
+    """Complete QWC groups with Z and list each basis's visible terms.
+
+    Args:
+        words: Valid Pauli words in Hamiltonian order.
+        groups: QWC groups of distinct term indices.
+
+    Returns:
+        Ascending visible supports, one per group.
+
+    Raises:
+        ValueError: Indices are invalid or a group is not QWC.
+
+    Examples:
+        >>> completed_supports(["XI", "IZ", "XZ", "ZZ"], [[0], [3]])
+        [[0, 1, 2], [1, 3]]
+    """
+    groups = [index_group(g, len(words), empty=True) for g in groups]
+    table = _rust_table(words)
+    if table is not None:
+        return [list(s) for s in table.completed_supports(groups)]
+    return [visible(words, basis_for(words, g)) for g in groups]
 
 
 def compatibility_matrix(words: list[str]) -> BoolArray:
@@ -118,6 +164,9 @@ def compatibility_matrix(words: list[str]) -> BoolArray:
         [[True, False], [False, True]]
     """
     validate_words(words)
+    table = _rust_table(words)
+    if table is not None:
+        return np.asarray(table.compatibility_matrix(), dtype=bool)
     encoded = np.array(
         [["IXYZ".index(a) for a in w] for w in words], dtype=np.uint8
     )
@@ -155,6 +204,9 @@ def sorted_insertion(
     coefficients = real_array(coefficients, "coefficients", 1)
     if coefficients.shape != (len(words),):
         raise ValueError("Coefficients must match Pauli word order")
+    table = _rust_table(words)
+    if table is not None:
+        return [list(g) for g in table.sorted_insertion(coefficients)]
     groups: list[list[int]] = []
     for i in sorted(
         range(len(words)), key=lambda j: (-abs(coefficients[j]), j)
@@ -185,6 +237,10 @@ def largest_first(words: list[str]) -> list[list[int]]:
         >>> largest_first(["X", "Y", "Z"])
         [[0], [1], [2]]
     """
+    validate_words(words)
+    table = _rust_table(words)
+    if table is not None:
+        return [list(g) for g in table.largest_first()]
     adjacency = ~compatibility_matrix(words)
     degrees = adjacency.sum(axis=1)
     order = sorted(range(len(words)), key=lambda i: (-degrees[i], i))

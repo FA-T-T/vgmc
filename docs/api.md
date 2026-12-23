@@ -31,7 +31,7 @@ print(plan.estimate([np.zeros((200, 1), dtype=int),
 
 ## Covariance providers
 
-`Covariance(matrix)` stores a copied symmetric matrix `(n_terms, n_terms)`. Paired NaNs mark unavailable entries. Every requested block is finite. `block(group, ridge=0)` returns a new float64 array `(len(group), len(group))` in the requested order, with `ridge * I` added. `fingerprint()` identifies the frozen input. The selected design blocks are positive definite after regularization.
+`Covariance(matrix)` stores a copied symmetric matrix `(n_terms, n_terms)`. Paired NaNs mark unavailable entries; every requested block must be finite. `block(group, ridge=0)` returns a new float64 array `(len(group), len(group))` in the requested order, with `ridge * I` added. `fingerprint()` returns a deterministic identifier for the frozen covariance input. Selected design blocks must be positive definite after regularization.
 
 ```python
 from vgmc import CallableCovariance, StateCovariance
@@ -48,7 +48,7 @@ print(state_provider.block([0, 1]).tolist())
 # [[1.0, 0.0], [0.0, 0.0]]
 ```
 
-`CovarianceProvider` specifies `n_terms`, `block(group, ridge)` and `fingerprint()`. A provider supplies consistent principal blocks in a common term order. A callback's explicit identity includes its scientific inputs and implementation. Concurrent candidate workers require a thread-safe callback. `StateCovariance` builds real Gram blocks from centered Pauli actions and uses a bounded vector cache. Its `cache_bytes` controls retained vector storage; requested blocks and work arrays use additional memory. A changed state, covariance model or Hamiltonian produces a new design input.
+`CovarianceProvider` specifies `n_terms`, `block(group, ridge)` and `fingerprint()`. A provider supplies consistent principal blocks in a common term order. A callback's `identity` string identifies its inputs and implementation; concurrent candidate workers require a thread-safe callback. `StateCovariance` builds real Gram blocks from centered Pauli actions and uses a bounded vector cache (`cache_bytes`). Changing the state, covariance model, or Hamiltonian yields a new design input.
 
 ## Fixed-library solver
 
@@ -97,6 +97,22 @@ print(record["status"], record["trajectory"][0]["added"])
 
 `schur_increments(group, options, mu, covariance, ridge)` returns score increments `(len(options),)` after one current-group factorization. The denominator is a best linear prediction residual variance. The scalar `schur` interface computes one extension. `score` evaluates a group's complete precision score. `grow` uses full Schur increments or diagonal utility, then scores the completed visible support using full covariance. Equal scores use input-index order.
 
+## Numerical backend
+
+`vgmc.get_backend()` returns the effective backend, `"rust"` or `"python"`. `vgmc.set_backend(name)` selects `"auto"`, `"rust"` or `"python"` for the process (`None` restores the `VGMC_BACKEND` environment default), and `vgmc.use_backend(name)` does so within a `with` block. `vgmc.rust_available()` reports whether the compiled `vgmc._rust` extension imported. Requesting `"rust"` without the extension raises `ImportError`.
+
+Both backends accept the same inputs and return the same records. The Rust backend reads `Covariance` matrices and `StateCovariance` states natively; other providers keep their Python `block` callbacks, which are queried once per group during preparation. `solve(...)["preparation"]` reports `engine` (`"rust"` or `"python"`) and `backend` (`"dense"` or `"sparse"` precision solves). `SolverConfig.threads` bounds both BLAS threads and the native threads of a Rust solve; results do not depend on the thread count. `VGMC_RUST_LINEAR=dense|sparse` overrides the fill-based precision-solve choice. `vgmc.candidates.grow_batch` grows many seeds on native threads, and `vgmc.candidates.group_scores` evaluates many group scores; `vgmc.grouping.completed_supports` completes and expands many QWC groups.
+
+```python
+import numpy as np
+from vgmc import Covariance, use_backend
+from vgmc.candidates import group_scores
+
+with use_backend("python"):
+    print(group_scores(["Z", "X"], [[0], [1]], np.array([1.0, 2.0]),
+                       Covariance(np.eye(2)), 0.0))  # [1.0, 4.0]
+```
+
 ## PennyLane
 
 ```python
@@ -121,4 +137,4 @@ The caller owns the device, state preparation and parameter updates. A `Measurem
 
 `vgmc.sampling.integer_counts` performs copied, support-preserving integer allocation. `basis_distribution` returns joint probabilities; `score_outcomes` returns corresponding energy scores. `sample` retains replicate errors and RNG checkpoints, the configured RMSE reference threshold and the predicate `rmse_ci95_below_threshold`. `summarize` returns RMSE, empirical bias and a 95% percentile bootstrap interval.
 
-`vgmc.data.load_input` verifies registered checksums and validates molecular axes, states and libraries. `load_design` verifies and validates frozen E2 estimators. `vgmc.experiments` exposes E1/E2/E3 collectors and runners. Workflow functions and CLI stages are described in [workflow.md](workflow.md). Public numerical docstrings contain runnable examples; the development check executes them with pytest.
+`vgmc.data.load_input` reads and validates molecular axes, states, and libraries. `load_design` validates frozen E2 estimators. `vgmc.experiments` exposes E1/E2/E3 collectors and runners. Workflow stages and CLI options are described in [workflow.md](workflow.md). Public numerical docstrings include runnable doctest examples.

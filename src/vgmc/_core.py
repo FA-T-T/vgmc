@@ -107,7 +107,23 @@ class Prepared:
             shape=(len(self.occurrences), self.n),
         ).tocsr()
         self.features_ld = self.sparse_features.astype(np.longdouble)
+        self.backend = "dense"
         self.preparation_seconds = perf_counter() - start
+
+    @property
+    def occupied_entries(self) -> int:
+        """Occupied entries of the symmetric precision matrix."""
+        return len(self.keys)
+
+    @property
+    def assembly_nnz(self) -> int:
+        """Group-block contributions to the precision matrix."""
+        return int(self.assembly.nnz)
+
+    @property
+    def assembly_rows(self) -> int:
+        """Rows of the occupied-entry assembly."""
+        return int(self.assembly.shape[0])
 
     def matrix_sparse(self, allocation: FloatArray) -> csr_matrix:
         """Assemble ``K(a)`` with the fixed occupied-entry CSR pattern."""
@@ -237,13 +253,35 @@ class Prepared:
         )
 
 
+class PreparedProblem(Protocol):
+    """Prepared fixed-library data shared by the CPU backends."""
+
+    problem: Problem
+
+    def audit(
+        self,
+        allocation: FloatArray,
+        mu: ExtendedArray | FloatArray | None = None,
+    ) -> AuditResult:
+        """Recover feasible coefficients and original-coordinate bounds."""
+        ...
+
+
 class Evaluator(Protocol):
     """Allocation objective and score interface shared by CPU backends."""
 
-    p: Prepared
     calls: int
     seconds: float
-    last_mu: ExtendedArray | None
+
+    @property
+    def p(self) -> PreparedProblem:
+        """Prepared problem bound to this evaluator."""
+        ...
+
+    @property
+    def last_mu(self) -> ExtendedArray | FloatArray | None:
+        """Dual vector of the most recent evaluation."""
+        ...
 
     def evaluate(self, a: FloatArray) -> tuple[float, FloatArray, float]:
         """Return model objective, group scores and approximate gap."""
@@ -313,7 +351,6 @@ def optimize(
     updates = 0
 
     def evaluate(theta: FloatArray) -> tuple[float, FloatArray]:
-        """Map unconstrained square coordinates to the allocation simplex."""
         nonlocal last_a, approximate_gap
         if max_evaluations is not None and evaluator.calls >= max_evaluations:
             raise EvaluationLimit()
@@ -328,7 +365,6 @@ def optimize(
         return value / scale, np.asarray(gradient)
 
     def accepted(_theta: FloatArray) -> None:
-        """Count accepted updates and emit a matching audited allocation."""
         nonlocal updates
         updates += 1
         if checkpoint and updates % cfg.checkpoint_interval == 0:
@@ -358,7 +394,7 @@ def optimize(
         message = "approximate_gap_reached"
     except EvaluationLimit:
         message = "evaluation_limit"
-    # The final stored dual belongs to last_a, including early trial exits.
+    # evaluator.last_mu corresponds to last_a across early-exit paths.
     audit = p.audit(last_a, evaluator.last_mu)
     return StageResult(
         method="lbfgs",

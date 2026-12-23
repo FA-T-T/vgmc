@@ -10,9 +10,6 @@ from typing import Any, Literal
 from .artifacts import (
     FileLock,
     canonical_json,
-    computation_identity,
-    file_hash,
-    identity,
     read_json,
     safe_path,
     write_json,
@@ -40,10 +37,9 @@ class RunStore:
         mode: ``fresh``, ``reuse``, ``resume`` or ``auto``.
         allow_compute: Explicit permission for fresh or resumed computation.
 
-    A completed task file is independently checksummed. The final manifest
-    lists all expected tasks and is published after their files. Reuse reads
-    a verified completed manifest. Resume skips committed tasks and continues
-    compatible algorithm checkpoints.
+    Completion writes ``manifest.json`` after every task is committed. Reuse
+    checks the manifest and reads committed task files. Resume skips committed
+    tasks and continues compatible algorithm checkpoints.
     """
 
     def __init__(
@@ -55,11 +51,20 @@ class RunStore:
         mode: RunMode = "fresh",
         allow_compute: bool = False,
     ) -> None:
-        """Freeze run identity and the expected task set before execution."""
+        """Freeze run configuration and the expected task set."""
         if mode not in ("fresh", "reuse", "resume", "auto"):
             raise ValueError("Unknown run mode")
         if len(tasks) != len(set(tasks)) or not tasks:
             raise ValueError("A run requires distinct task identities")
+        if any(
+            not isinstance(t, str)
+            or not t
+            or "/" in t
+            or "\\" in t
+            or t in (".", "..")
+            for t in tasks
+        ):
+            raise ValueError("Task identifiers must be flat names")
         if path.is_symlink() or any(p.is_symlink() for p in path.parents):
             raise ValueError("Run paths must use ordinary components")
         self.path = path.resolve()
@@ -72,13 +77,13 @@ class RunStore:
                 dict(
                     schema=1,
                     scientific=scientific,
-                    implementation=computation_identity(),
                     tasks=self.tasks,
                 )
             )
         )
-        self.scientific = json.loads(canonical_json(self.frozen["scientific"]))
-        self.binding = identity(self.frozen)
+        self.scientific = json.loads(
+            canonical_json(self.frozen["scientific"])
+        )
         self._lock: FileLock | None = None
         self.decision: RunDecision | None = None
 
@@ -97,23 +102,17 @@ class RunStore:
             raise FileNotFoundError("Requested run directory is absent")
         frozen = read_json(safe_path(self.path, "identity.json"))
         if frozen != self.frozen:
-            raise ValueError(
-                "Run inputs, task set, code or environment changed"
-            )
+            raise ValueError("Run inputs, task set or configuration changed")
         complete = safe_path(self.path, "manifest.json").exists()
         if self.mode == "reuse" or (self.mode == "auto" and complete):
-            self.verify()
-            return RunDecision(
-                "reuse", "verified completed task manifest", False
-            )
+            self._check_complete()
+            return RunDecision("reuse", "completed task manifest", False)
         if complete:
             raise ValueError("A completed run is opened with reuse")
         return RunDecision("resume", "matching incomplete task set", True)
 
     def __enter__(self) -> RunStore:
-        """Acquire the coordinator lock and enter the selected lifecycle
-        mode.
-        """
+        """Acquire the coordinator lock and enter the selected mode."""
         decision = self.plan()
         if decision.compute and not self.allow_compute:
             raise PermissionError(
@@ -136,7 +135,9 @@ class RunStore:
         self.decision = decision
         return self
 
-    def __exit__(self, kind: object, error: object, traceback: object) -> None:
+    def __exit__(
+        self, kind: object, error: object, traceback: object
+    ) -> None:
         """Record interruption/failure and release the coordinator lock."""
         try:
             if self.decision and self.decision.compute:
@@ -155,43 +156,32 @@ class RunStore:
                 self._lock = None
 
     def _state(self, status: str, detail: str = "") -> None:
-        """Publish the advisory run status after scientific commits."""
+        """Publish the advisory run status after task commits."""
         write_json(
             safe_path(self.path, "status.json"),
-            dict(schema=1, binding=self.binding, status=status, detail=detail),
+            dict(schema=1, status=status, detail=detail),
         )
 
     def _task_path(self, task: str) -> Path:
-        """Map a declared task identifier to a safe content-independent
-        path.
-        """
+        """Map a declared task identifier to its run-relative JSON path."""
         if task not in self.tasks:
             raise ValueError("Task is outside the frozen task set")
-        return safe_path(self.path, Path("tasks") / (identity(task) + ".json"))
+        return safe_path(self.path, Path("tasks") / f"{task}.json")
 
     def read_task(self, task: str) -> dict[str, Any] | None:
-        """Read a task commit after schema, identity and checksum
-        validation.
-        """
+        """Read a task commit after schema and identifier validation."""
         path = self._task_path(task)
         if not path.exists():
             return None
         envelope = read_json(path)
         if not isinstance(envelope, dict) or set(envelope) != {
             "schema",
-            "binding",
             "task",
             "payload",
-            "sha256",
         }:
             raise ValueError("Task commit schema differs")
-        signed = {
-            k: envelope[k] for k in ("schema", "binding", "task", "payload")
-        }
-        if envelope["schema"] != 1 or identity(signed) != envelope["sha256"]:
-            raise ValueError("Task commit checksum differs")
-        if envelope["binding"] != self.binding or envelope["task"] != task:
-            raise ValueError("Task scientific identity differs")
+        if envelope["schema"] != 1 or envelope["task"] != task:
+            raise ValueError("Task identifier or schema differs")
         if not isinstance(envelope["payload"], dict):
             raise ValueError("Task payload must be a JSON object")
         return envelope["payload"]
@@ -201,63 +191,46 @@ class RunStore:
         if not self.decision or not self.decision.compute:
             raise PermissionError("Task commits require a computing lifecycle")
         previous = self.read_task(task)
+        canonical_payload = json.loads(canonical_json(payload))
         if previous is not None:
-            if identity(previous) != identity(payload):
+            if previous != canonical_payload:
                 raise ValueError(
                     "Repeated task submission contains different data"
                 )
             return
-        signed = dict(
-            schema=1, binding=self.binding, task=task, payload=payload
-        )
         write_json(
-            self._task_path(task), dict(signed, sha256=identity(signed))
+            self._task_path(task),
+            dict(schema=1, task=task, payload=canonical_payload),
         )
 
     def checkpoint_path(self, task: str) -> Path:
         """Return the algorithm checkpoint path for a declared task."""
         self._task_path(task)
-        return safe_path(
-            self.path, Path("checkpoints") / (identity(task) + ".json")
-        )
+        return safe_path(self.path, Path("checkpoints") / f"{task}.json")
 
     def complete(self) -> None:
-        """Verify all tasks and publish the completed task manifest."""
+        """Confirm all tasks exist and publish the completed task manifest."""
         if not self.decision or not self.decision.compute:
             raise PermissionError("Completion requires a computing lifecycle")
-        references = {}
         for task in self.tasks:
             if self.read_task(task) is None:
                 raise ValueError("Completion requires every frozen task")
-            references[task] = file_hash(self._task_path(task))
-        signed = dict(schema=1, binding=self.binding, tasks=references)
         write_json(
             safe_path(self.path, "manifest.json"),
-            dict(signed, sha256=identity(signed)),
+            dict(schema=1, tasks=self.tasks),
         )
         self._state("completed")
 
-    def verify(self) -> dict[str, Any]:
-        """Verify a completed manifest against every committed task file."""
+    def _check_complete(self) -> None:
+        """Check that the completion manifest and all task files match."""
         manifest = read_json(safe_path(self.path, "manifest.json"))
-        if not isinstance(manifest, dict) or set(manifest) != {
-            "schema",
-            "binding",
-            "tasks",
-            "sha256",
-        }:
-            raise ValueError("Run manifest schema differs")
-        signed = {k: manifest[k] for k in ("schema", "binding", "tasks")}
-        if manifest["schema"] != 1 or identity(signed) != manifest["sha256"]:
-            raise ValueError("Run manifest checksum differs")
-        if manifest["binding"] != self.binding or set(
-            manifest["tasks"]
-        ) != set(self.tasks):
-            raise ValueError("Run manifest identity or task set differs")
-        for task, checksum in manifest["tasks"].items():
-            if (
-                self.read_task(task) is None
-                or file_hash(self._task_path(task)) != checksum
-            ):
-                raise ValueError("Committed task content differs")
-        return manifest
+        if (
+            not isinstance(manifest, dict)
+            or set(manifest) != {"schema", "tasks"}
+            or manifest["schema"] != 1
+            or manifest["tasks"] != self.tasks
+        ):
+            raise ValueError("Run manifest schema or task set differs")
+        for task in self.tasks:
+            if self.read_task(task) is None:
+                raise ValueError("Committed task is missing")

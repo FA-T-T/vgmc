@@ -1,4 +1,4 @@
-# Validated Python 3.13 macOS arm64 CPU environment; Python 3.12/Linux use CI.
+# PennyLane adapter dependency versions.
 -r requirements.lock
 appdirs==1.4.4
 autograd==1.8.0

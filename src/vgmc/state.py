@@ -6,10 +6,12 @@ from collections import OrderedDict
 from collections.abc import Sequence
 import hashlib
 from threading import RLock
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from ._backend import extension, rust_enabled
 from ._validation import FloatArray, index_group, integer, positive
 from .measurement import PauliHamiltonian
 
@@ -32,7 +34,9 @@ def apply_pauli(word: str, state: ComplexArray) -> ComplexArray:
     phase_mask = sum(
         1 << (n - q - 1) for q, axis in enumerate(word) if axis in "YZ"
     )
-    parity = np.array([int(i).bit_count() % 2 for i in indices & phase_mask])
+    parity = (
+        np.bitwise_count(indices & np.uint64(phase_mask)).astype(np.int64) & 1
+    )
     phase = (1j ** word.count("Y")) * (1 - 2 * parity)
     result = np.empty_like(state)
     result[indices ^ flip] = phase * state
@@ -50,6 +54,10 @@ class StateCovariance:
 
     Blocks are real Gram matrices of centered Pauli actions. The cache is
     bounded by vector bytes and does not materialize a global covariance.
+    With the Rust backend, QWC blocks are read from one Walsh-Hadamard
+    transform of the outcome distribution in the group's product basis
+    (``O(q 2**q + k**2)`` per block), and ``cache_bytes`` bounds an LRU of
+    those transforms instead of Pauli vectors.
 
     Examples:
         >>> h = PauliHamiltonian(("X", "Z"), [1.0, 2.0])
@@ -82,6 +90,8 @@ class StateCovariance:
         self._capacity = integer(cache_bytes, "cache_bytes") // value.nbytes
         self._cache: OrderedDict[int, ComplexArray] = OrderedDict()
         self._lock = RLock()
+        self._cache_bytes = integer(cache_bytes, "cache_bytes")
+        self._kernel: Any = None
         digest = hashlib.sha256(value.tobytes())
         digest.update("|".join(self.words).encode())
         self._identity = digest.hexdigest()
@@ -100,6 +110,18 @@ class StateCovariance:
     def n_terms(self) -> int:
         """Number of frozen Pauli words in the provider."""
         return len(self._words)
+
+    def rust_kernel(self) -> Any:
+        """Return the lazily built Rust covariance kernel for this state."""
+        with self._lock:
+            if self._kernel is None:
+                self._kernel = extension().StateKernel(
+                    list(self.words),
+                    np.ascontiguousarray(self.state.real),
+                    np.ascontiguousarray(self.state.imag),
+                    self._cache_bytes,
+                )
+            return self._kernel
 
     def _centered(self, index: int) -> ComplexArray:
         """Compute or retrieve one centered Pauli action."""
@@ -124,6 +146,8 @@ class StateCovariance:
         ridge = positive(ridge, "ridge", zero=True)
         if not group:
             return np.empty((0, 0))
+        if rust_enabled() and self.n_terms:
+            return np.asarray(self.rust_kernel().block(group, ridge))
         vectors = np.stack([self._centered(i) for i in group])
         block = (vectors.conj() @ vectors.T).real
         block = (block + block.T) * 0.5
@@ -131,5 +155,5 @@ class StateCovariance:
         return np.asarray(block, dtype=np.float64)
 
     def fingerprint(self) -> str:
-        """Return the effective state and Pauli term identity."""
+        """Return a deterministic identifier for the state and Pauli terms."""
         return self._identity

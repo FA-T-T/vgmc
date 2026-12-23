@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-import numpy as np
-from scipy.linalg import cho_factor, cho_solve, solve_triangular
 from collections.abc import Sequence
 from typing import Any
+
+import numpy as np
 from numpy.typing import ArrayLike
+from scipy.linalg import cho_factor, cho_solve, solve_triangular
+
+from ._backend import covariance_source, pauli_table, rust_enabled
 from ._validation import (
     BoolArray,
     FloatArray,
@@ -14,7 +17,6 @@ from ._validation import (
     integer,
     real_array,
 )
-
 from .covariance import Covariance, CovarianceProvider
 from .grouping import basis_for, visible
 
@@ -218,6 +220,12 @@ def grow(
         or compatibility.dtype.kind != "b"
     ):
         raise ValueError("Compatibility must be a boolean term matrix")
+    if mode not in ("full", "diagonal"):
+        raise ValueError("Growth mode must be full or diagonal")
+    if rust_enabled() and covariance_source(covariance) is not None:
+        return grow_batch(
+            [seed], words, growth_mu, scoring_mu, covariance, ridge, mode
+        )[0]
     group = [seed]
     allowed = compatibility[seed].copy()
     allowed[seed] = False
@@ -251,4 +259,97 @@ def grow(
         group=support,
         basis=basis,
         score=score(support, scoring_mu, covariance, ridge),
+    )
+
+
+def grow_batch(
+    seeds: Sequence[int],
+    words: list[str],
+    growth_mu: ArrayLike,
+    scoring_mu: ArrayLike,
+    covariance: CovarianceProvider,
+    ridge: float,
+    mode: str = "full",
+    workers: int = 1,
+) -> list[dict[str, Any]]:
+    """Grow candidate groups from many seeds with the Rust backend.
+
+    Each seed follows the same greedy rule as :func:`grow`, but the Schur
+    quantities are updated incrementally (``O(K**2 m)`` per seed instead of
+    ``O(K**4 + K**3 m)``), compatibility uses packed Pauli masks instead of
+    an ``(n_terms, n_terms)`` matrix, and seeds run in parallel on
+    ``workers`` native threads without holding the GIL.
+
+    Args:
+        seeds: Hamiltonian term indices.
+        words: Valid equal-width Pauli strings.
+        growth_mu: Response used to select extensions, shape (n_terms,).
+        scoring_mu: Current response used for final admission scoring.
+        covariance: ``Covariance`` or ``StateCovariance`` provider.
+        ridge: Nonnegative design regularization.
+        mode: Full Schur increments or diagonal utility, full or diagonal.
+        workers: Positive native worker-thread count.
+
+    Returns:
+        One dictionary per seed, in seed order, as returned by :func:`grow`.
+
+    Raises:
+        ValueError: Inputs are invalid or the provider is unsupported.
+        ArithmeticError: A Schur residual variance is nonpositive.
+    """
+    source = covariance_source(covariance)
+    if source is None or not rust_enabled():
+        raise ValueError("Batched Rust growth requires a native provider")
+    growth = real_array(growth_mu, "growth_mu", 1)
+    scoring = real_array(scoring_mu, "scoring_mu", 1)
+    if growth.shape != (len(words),) or scoring.shape != growth.shape:
+        raise ValueError("Growth response axes differ")
+    seeds = [integer(seed, "seed") for seed in seeds]
+    if any(seed >= len(words) for seed in seeds):
+        raise ValueError("Seed or covariance term axis differs")
+    rows = pauli_table(words).grow(
+        seeds,
+        growth,
+        scoring,
+        float(ridge),
+        mode,
+        integer(workers, "workers", 1),
+        **source,
+    )
+    return [
+        dict(seed=int(seed), group=list(group), basis=basis, score=value)
+        for seed, group, basis, value in rows
+    ]
+
+
+def group_scores(
+    words: list[str],
+    groups: Sequence[Sequence[int]],
+    mu: ArrayLike,
+    covariance: CovarianceProvider,
+    ridge: float,
+    workers: int = 1,
+) -> list[float]:
+    """Evaluate :func:`score` for many groups, natively when possible.
+
+    Examples:
+        >>> group_scores(["Z", "X"], [[0], [1]], np.array([1., 2.]),
+        ...              Covariance(np.eye(2)), 0.0)
+        [1.0, 4.0]
+    """
+    source = covariance_source(covariance)
+    if source is None or not rust_enabled():
+        return [score(list(g), mu, covariance, ridge) for g in groups]
+    response = real_array(mu, "mu", 1)
+    if len(response) != covariance.n_terms:
+        raise ValueError("Response and covariance dimensions differ")
+    library = [index_group(g, covariance.n_terms) for g in groups]
+    return list(
+        pauli_table(words).scores(
+            library,
+            response,
+            float(ridge),
+            integer(workers, "workers", 1),
+            **source,
+        )
     )

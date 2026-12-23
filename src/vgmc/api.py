@@ -9,7 +9,7 @@ from numpy.typing import ArrayLike
 
 from .config import ExpansionConfig, SolverConfig
 from .covariance import CovarianceProvider, as_covariance
-from .grouping import basis_for, sorted_insertion, visible
+from .grouping import basis_for, completed_supports, sorted_insertion
 from .measurement import MeasurementDesign, PauliHamiltonian
 from .solver import solve
 
@@ -61,14 +61,11 @@ def design_measurements(
     provider = as_covariance(covariance, hamiltonian.n_terms)
     c = np.asarray(hamiltonian.coefficients)
     if groups is None:
-        native = sorted_insertion(list(hamiltonian.words), c) if len(c) else []
+        words = list(hamiltonian.words)
+        native = sorted_insertion(words, c) if len(c) else []
         library = []
         seen = set()
-        for group in native:
-            support = visible(
-                list(hamiltonian.words),
-                basis_for(list(hamiltonian.words), group),
-            )
+        for support in completed_supports(words, native) if native else []:
             if tuple(support) not in seen:
                 library.append(support)
                 seen.add(tuple(support))

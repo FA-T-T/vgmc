@@ -5,22 +5,35 @@ The probability fit uses SciPy SLSQP.
 """
 
 from __future__ import annotations
-from typing import Any
-from numpy.typing import ArrayLike
-from .._validation import BoolArray, FloatArray, integer, real_array
-from ..covariance import CovarianceProvider
+
 from dataclasses import asdict, dataclass
 import math
-import numpy as np
-from scipy.optimize import minimize
-from ..grouping import validate_words, compatible
-from ..covariance import quadratic
+from typing import Any
 
-UPSTREAM_COMMIT = "0d8753ab35a3dd3f04901e88b6df35abd8c5cbca"
+import numpy as np
+from numpy.typing import ArrayLike
+from scipy.optimize import minimize
+
+from .._validation import BoolArray, FloatArray, integer, real_array
+from ..covariance import CovarianceProvider, quadratic
+from ..grouping import compatible, validate_words
 
 
 @dataclass(frozen=True)
 class OGMConfig:
+    """Configuration for OGM optimization and shot scheduling.
+
+    Args:
+        shots: Positive requested measurement budget.
+        max_rounds: Maximum outer pruning and optimization rounds.
+        iterations_per_round: SLSQP iteration multiplier per round.
+        final_max_iterations: SLSQP iteration limit for final polish.
+        optimizer_ftol: Objective tolerance passed to SciPy SLSQP.
+        outer_loss_tolerance: Stopping threshold on outer diagonal-loss change.
+        prune: Whether to prune low-probability bases between rounds.
+        sampling_seed: Nonnegative RNG seed for partial derandomization.
+    """
+
     shots: int
     max_rounds: int = 10
     iterations_per_round: int = 10
@@ -383,7 +396,6 @@ def fit(
         ),
         "initialization": "algorithm-1-direct-as-paper-table-1",
         "config": asdict(config),
-        "upstream_commit": UPSTREAM_COMMIT,
         "upstream_role": "reference-implementation",
         "iteration_policy": "configured-slsqp-iterations",
         "bases": bases,

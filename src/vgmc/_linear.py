@@ -41,7 +41,6 @@ class SparseEvaluator(CPUEvaluator):
         iterations = 0
 
         def direct() -> Callable[[FloatArray], FloatArray]:
-            """Factor an equilibrated current precision matrix."""
             nonlocal rebuilt
             scale = 1 / np.sqrt(np.asarray(matrix.diagonal(), dtype=float))
             system = diags(scale) @ matrix.astype(float) @ diags(scale)
@@ -52,9 +51,6 @@ class SparseEvaluator(CPUEvaluator):
             )
 
             def solve_factored(rhs: FloatArray) -> FloatArray:
-                """Undo diagonal equilibration around the sparse factor
-                solve.
-                """
                 return np.asarray(scale * factor.solve(scale * rhs))
 
             self.cached_solve = solve_factored
@@ -67,7 +63,6 @@ class SparseEvaluator(CPUEvaluator):
         current = matrix.astype(float)
 
         def precondition(rhs: FloatArray) -> FloatArray:
-            """Apply the currently retained factorization."""
             if self.cached_solve is None:
                 raise RuntimeError("Preconditioner missing")
             return self.cached_solve(rhs)
@@ -75,11 +70,9 @@ class SparseEvaluator(CPUEvaluator):
         preconditioner = LinearOperator(current.shape, matvec=precondition)
 
         def solve(rhs: FloatArray) -> FloatArray:
-            """Accept finite Krylov iterates or rebuild the current factors."""
             nonlocal iterations
 
             def count(_iterate: FloatArray) -> None:
-                """Count Krylov iterations in this objective evaluation."""
                 nonlocal iterations
                 iterations += 1
 
@@ -103,8 +96,8 @@ class SparseEvaluator(CPUEvaluator):
             mu += solve(np.asarray(residual, dtype=float))
         error = backward_error(matrix, mu, self.p.problem.c)
         if not np.isfinite(error) or error > 1e-12:
-            # A Krylov success code is followed by a current-system residual
-            # check. Rebuilding preserves the same scientific precision matrix.
+            # CG may report convergence with a stale preconditioner; rebuild
+            # direct factors when original-system backward error exceeds 1e-12.
             current_solve = direct()
             mu = current_solve(self.p.problem.c).astype(np.longdouble)
             for _ in range(self.p.problem.config.linear_refinements):

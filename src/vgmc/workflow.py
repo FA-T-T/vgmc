@@ -8,9 +8,8 @@ from typing import Any
 
 import pandas as pd
 
-from .artifacts import file_hash, identity, read_json, write_json
+from .artifacts import read_json, safe_path, write_json
 from .config import E1Config, E3Config, SamplingConfig
-from .data import verify_file
 from .runtime import RunMode, RunStore
 
 ExperimentConfig = E1Config | SamplingConfig | E3Config
@@ -52,8 +51,8 @@ def prepare_run(
         An unopened run store and the effective immutable configuration.
 
     Raises:
-        ValueError: Selections, configuration or registered input hashes
-        differ.
+        ValueError: Selections or configuration are invalid.
+        FileNotFoundError: Required input files are absent.
     """
     from ._validation import integer
 
@@ -76,7 +75,6 @@ def prepare_run(
     def select(
         values: Sequence[str] | None, allowed: Sequence[str]
     ) -> list[str]:
-        """Canonicalize a nonempty unique selection in protocol order."""
         chosen = list(allowed if values is None else values)
         if (
             not chosen
@@ -143,11 +141,13 @@ def prepare_run(
             for c in covs
             for k in meths
         ]
-    inputs = {path: file_hash(verify_file(root, path)) for path in paths}
+    for path in paths:
+        resolved = safe_path(root, path)
+        if not resolved.is_file():
+            raise FileNotFoundError(resolved)
     fields: dict[str, Any] = {}
 
     def describe(values: Mapping[str, Any], prefix: str = "") -> None:
-        """Record each effective field and its source and execution effect."""
         for key, value in values.items():
             path = prefix + key
             if isinstance(value, Mapping):
@@ -196,7 +196,7 @@ def prepare_run(
         experiment=experiment,
         config=cfg.to_dict(),
         configuration_fields=fields,
-        inputs=inputs,
+        inputs=paths,
         molecules=mols,
         covariances=covs,
         methods=meths,
@@ -237,12 +237,12 @@ def run_experiment(
 
     Args:
         experiment: E1, E2 or E3.
-        root: Verified repository root.
+        root: Repository root containing data and configs.
         output: Explicit run directory.
         **options: Keyword arguments documented by :func:`prepare_run`.
 
     Returns:
-        Verified committed task rows. Reuse performs no experiment work.
+        Committed task rows. Reuse performs no experiment work.
 
     Raises:
         PermissionError: A computing mode lacks ``allow_compute=True``.
@@ -295,12 +295,12 @@ def analyze(
     run: Path | None = None,
     molecules: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Write a checksummed analysis table from saved data or a completed run.
+    """Write an analysis table from saved data or a completed run.
 
     Args:
         experiment: E1, E2 or E3.
-        root: Verified reproduction repository.
-        output: Analysis directory, separate from immutable run files.
+        root: Repository root containing data and configs.
+        output: Analysis directory, separate from run files.
         run: Completed compatible run; defaults to the supplied saved records.
         molecules: Optional dataset subset for the saved analysis.
 
@@ -309,7 +309,7 @@ def analyze(
 
     Raises:
         FileNotFoundError: Required saved records or run manifest are absent.
-        ValueError: Input or run integrity checks fail.
+        ValueError: Input or run metadata validation fails.
     """
     from .experiments import collect_e1, collect_e2, collect_e3
 
@@ -323,15 +323,14 @@ def analyze(
             "E2": "data/E2/samples.json.gz",
             "E3": "data/E3/plotted_data.csv",
         }[experiment]
-        source: dict[str, Any] = dict(
-            kind="saved", input=file_hash(verify_file(root, relative))
-        )
+        resolved = safe_path(root, relative)
+        if not resolved.is_file():
+            raise FileNotFoundError(resolved)
+        source: dict[str, Any] = dict(kind="saved", input=relative)
         if experiment == "E2":
-            source["configuration"] = identity(
-                SamplingConfig.from_mapping(
-                    read_json(root / "configs/E2.json")
-                ).to_dict()
-            )
+            source["configuration"] = SamplingConfig.from_mapping(
+                read_json(root / "configs/E2.json")
+            ).to_dict()
     else:
         frozen = read_json(run / "identity.json")
         s = frozen["scientific"]
@@ -340,11 +339,7 @@ def analyze(
         store = RunStore(run, s, frozen["tasks"], mode="reuse")
         store.plan()
         frame = _task_frame(store, experiment)
-        source = dict(
-            kind="run",
-            binding=store.binding,
-            manifest=file_hash(run / "manifest.json"),
-        )
+        source = dict(kind="run", tasks=store.tasks)
     if molecules is not None:
         if not molecules or set(molecules) - set(frame.molecule):
             raise ValueError("Analysis molecule selection differs")
@@ -353,15 +348,12 @@ def analyze(
     # Object conversion retains full float precision and encodes missing seeds.
     rows = frame.astype(object).where(pd.notna(frame), None).to_dict("records")
     payload = dict(schema=1, experiment=experiment, source=source, rows=rows)
-    write_json(
-        output / f"{experiment}-analysis.json",
-        dict(payload, sha256=identity(payload)),
-    )
+    write_json(output / f"{experiment}-analysis.json", payload)
     return frame
 
 
 def load_analysis(experiment: str, analysis: Path) -> pd.DataFrame:
-    """Read rows from an analysis with a matching experiment and checksum.
+    """Read rows from a saved analysis JSON for the given experiment.
 
     Args:
         experiment: E1, E2 or E3.
@@ -372,20 +364,21 @@ def load_analysis(experiment: str, analysis: Path) -> pd.DataFrame:
 
     Raises:
         FileNotFoundError: The selected analysis is absent.
-        ValueError: Experiment identity or checksum differs.
+        ValueError: Experiment metadata or schema differs.
     """
     record = read_json(analysis / f"{experiment}-analysis.json")
-    payload = {k: v for k, v in record.items() if k != "sha256"}
     if (
-        record.get("sha256") != identity(payload)
+        not isinstance(record, dict)
+        or record.get("schema") != 1
         or record.get("experiment") != experiment
+        or not isinstance(record.get("rows"), list)
     ):
-        raise ValueError("Analysis identity or checksum differs")
+        raise ValueError("Analysis metadata or schema differs")
     return pd.DataFrame(record["rows"])
 
 
 def render(experiment: str, analysis: Path, output: Path) -> list[Path]:
-    """Render an existing verified analysis into CSV tables and figures.
+    """Render an existing analysis into CSV tables and figures.
 
     Args:
         experiment: E1, E2 or E3.
@@ -397,7 +390,7 @@ def render(experiment: str, analysis: Path, output: Path) -> list[Path]:
 
     Raises:
         FileNotFoundError: The analysis file is absent.
-        ValueError: Analysis identity, checksum or experiment differs.
+        ValueError: Analysis metadata, schema or experiment differs.
     """
     from .plots import plot_e2, plot_e3, save_figure, summarize_e3, table_e1
 

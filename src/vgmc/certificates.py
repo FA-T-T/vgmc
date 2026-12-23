@@ -1,12 +1,15 @@
 """Residual checks and lower bounds on a finite candidate pool."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from typing import Any
-from numpy.typing import ArrayLike
-from ._validation import integer, real_array
 
 import numpy as np
+from numpy.typing import ArrayLike
 from scipy.linalg import cho_factor, cho_solve, eigh
+
+from ._validation import integer, real_array
 
 LD = np.longdouble
 
@@ -14,7 +17,23 @@ LD = np.longdouble
 def group_score(
     block: ArrayLike, vector: ArrayLike, settings: Mapping[str, Any]
 ) -> dict[str, float]:
-    """Calculate a covariance score and its residual allowance."""
+    """Calculate a covariance score and its residual allowance.
+
+    Args:
+        block: Symmetric positive-definite covariance block, shape ``(k, k)``.
+        vector: Response subvector of shape ``(k,)``.
+        settings: Numerical thresholds containing ``eigen_error_factor``,
+            ``linear_refinements``, and ``roundoff_factor``.
+
+    Returns:
+        Dictionary with ``score``, ``score_upper``, ``residual_norm``,
+        ``lower_eigenvalue``, ``condition_estimate``, and
+        ``residual_allowance``.
+
+    Raises:
+        ValueError: Inputs are nonfinite, asymmetric, or shape-mismatched.
+        ArithmeticError: Eigenvalue lower bound or score bound is invalid.
+    """
     a = real_array(block, "block", 2).astype(LD)
     b = real_array(vector, "vector", 1).astype(LD)
     if (
@@ -80,7 +99,19 @@ def group_score(
 
 
 def mp_score(block: ArrayLike, vector: ArrayLike, digits: int) -> float:
-    """Solve the frozen covariance block at the specified decimal precision."""
+    """Solve the frozen covariance block at the specified decimal precision.
+
+    Args:
+        block: Symmetric positive-definite covariance block, shape ``(k, k)``.
+        vector: Response subvector of shape ``(k,)``.
+        digits: Decimal working precision (at least 20).
+
+    Returns:
+        Quadratic form ``vector.T @ inverse(block) @ vector`` as ``float``.
+
+    Raises:
+        ValueError: Precision, shapes, or numeric values are invalid.
+    """
     import mpmath as mp
 
     integer(digits, "digits", 20)
@@ -103,8 +134,23 @@ def pool_decision(
     tolerance: float,
     arithmetic_uncertainty: float,
 ) -> dict[str, Any]:
-    """Compare the remaining finite-pool model gain with the configured
-    tolerance.
+    """Compare remaining finite-pool model gain with the stopping tolerance.
+
+    Args:
+        upper: Current model upper bound in squared energy units.
+        lower: Finite-pool dual lower bound in squared energy units.
+        initial: Initial library upper bound in squared energy units.
+        tolerance: Relative remaining-gain threshold.
+        arithmetic_uncertainty: Numerical allowance on the dual bound.
+
+    Returns:
+        Dictionary with ``status``, ``verified`` boolean,
+        ``remaining_model_gain_over_initial``, ``tolerance``, and
+        ``arithmetic_uncertainty_over_initial``.
+
+    Raises:
+        ValueError: Inputs are nonfinite or nonpositive where required.
+        ArithmeticError: Bounds or uncertainty values are inconsistent.
     """
     values = [upper, lower, initial, tolerance, arithmetic_uncertainty]
     if (

@@ -26,7 +26,7 @@ class CovarianceProvider(Protocol):
         ...
 
     def fingerprint(self) -> str:
-        """Return the SHA-256 identity of the effective covariance input."""
+        """Return a deterministic identifier for the covariance input."""
         ...
 
 
@@ -64,7 +64,7 @@ class Covariance:
         ):
             raise ValueError("Covariance must be symmetric")
         value.flags.writeable = False
-        # Immutable byte storage preserves the cached covariance identity.
+        # Read-only bytes buffer prevents callers from re-enabling writeable.
         self._matrix = np.frombuffer(
             value.tobytes(), dtype=np.float64
         ).reshape(value.shape)
@@ -114,8 +114,8 @@ class CallableCovariance:
         n_terms: Number of Pauli terms.
         callback: Function accepting a tuple of term indices and returning
             their unregularized symmetric covariance block.
-        identity: Stable identity of the callback's scientific inputs and
-            implementation. It enters checkpoint compatibility checks.
+        identity: Stable identifier for the callback's inputs and
+            implementation, recorded in checkpoint compatibility metadata.
 
     Examples:
         >>> provider = CallableCovariance(2, lambda g: np.eye(len(g)), "v1")
