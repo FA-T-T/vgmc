@@ -390,7 +390,9 @@ impl Engine {
     pub fn workspace_bytes(&self) -> usize {
         match &self.linear {
             Linear::MatrixFree(_) => self.n * 64,
-            Linear::Dense | Linear::Sparse(_) => self.factor_nnz * 8 + self.nnz() * 16 + self.n * 32,
+            Linear::Dense | Linear::Sparse(_) => {
+                self.factor_nnz * 8 + self.nnz() * 16 + self.n * 32
+            }
         }
     }
 

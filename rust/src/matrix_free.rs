@@ -57,9 +57,7 @@ fn try_pivoted_cholesky_packed(
     if d <= 16 || max_rank == 0 || ridge <= 0.0 {
         return None;
     }
-    let mut diag: Vec<f64> = (0..d)
-        .map(|i| phys_blk[tri(i) + i].max(0.0))
-        .collect();
+    let mut diag: Vec<f64> = (0..d).map(|i| phys_blk[tri(i) + i].max(0.0)).collect();
     let init_max_d = diag.iter().copied().fold(0.0f64, f64::max);
     let early_check_step = 12usize.min(d / 4);
     let mut cols: Vec<Vec<f64>> = Vec::with_capacity(max_rank);
@@ -576,7 +574,11 @@ impl MatrixFreeSolver {
     pub fn memory_bytes(&self) -> usize {
         use std::mem::size_of;
         self.factors.len() * size_of::<GroupFactor>()
-            + self.factors.iter().map(GroupFactor::memory_bytes).sum::<usize>()
+            + self
+                .factors
+                .iter()
+                .map(GroupFactor::memory_bytes)
+                .sum::<usize>()
     }
 
     pub fn factor_nnz(&self) -> usize {
@@ -765,7 +767,9 @@ mod tests {
     #[test]
     fn factors_match_dense_inverse() {
         let d = 24usize;
-        let v: Vec<f64> = (0..d).map(|i| 0.3 * ((i + 1) as f64) / (d as f64)).collect();
+        let v: Vec<f64> = (0..d)
+            .map(|i| 0.3 * ((i + 1) as f64) / (d as f64))
+            .collect();
         let phys_lr = pack_rank1(&v);
         let mut phys_fr = phys_lr.clone();
         for i in 0..d {

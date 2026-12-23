@@ -217,9 +217,7 @@ class CheckpointStore:
         ):
             raise ValueError("Checkpoint payload schema differs")
         if envelope["binding"] != self.binding:
-            raise IdentityMismatchError(
-                "Checkpoint scientific inputs differ"
-            )
+            raise IdentityMismatchError("Checkpoint scientific inputs differ")
         return envelope["payload"]
 
     def exists(self) -> bool:

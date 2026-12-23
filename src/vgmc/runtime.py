@@ -81,9 +81,7 @@ class RunStore:
                 )
             )
         )
-        self.scientific = json.loads(
-            canonical_json(self.frozen["scientific"])
-        )
+        self.scientific = json.loads(canonical_json(self.frozen["scientific"]))
         self._lock: FileLock | None = None
         self.decision: RunDecision | None = None
 
@@ -135,9 +133,7 @@ class RunStore:
         self.decision = decision
         return self
 
-    def __exit__(
-        self, kind: object, error: object, traceback: object
-    ) -> None:
+    def __exit__(self, kind: object, error: object, traceback: object) -> None:
         """Record interruption/failure and release the coordinator lock."""
         try:
             if self.decision and self.decision.compute:
